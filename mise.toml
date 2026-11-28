@@ -8,10 +8,10 @@
 # `nix develop` provides everything at once.
 
 [tools]
-cmake = "4.5"
-ninja = "1.13"
-python = "3.13"
-rust = "stable" # cargo builds the optional iroh P2P transport
+cmake = "4.5.1"
+ninja = "1.13.2"
+python = "3.13.18"
+rust = "1.100.0" # cargo builds iroh P2P and MLS encryption
 
 [tasks.doctor]
 description = "Report missing build prerequisites"

@@ -6,6 +6,7 @@
 #include "blackbird/flight_deck_hero.hpp"
 #include "blackbird/json.hpp"
 #include "blackbird/local_timing.hpp"
+#include "blackbird/mp_client.hpp"
 #include "blackbird/os_sandbox.hpp"
 #include "blackbird/packet.hpp"
 #include "blackbird/process_lifetime.hpp"
@@ -75,6 +76,10 @@ const std::array builtin_commands{
                 "Load a recovered draft; explicit Enter sends (TUI only)", "Chat"},
     ChatCommand{"/quit", "", "Stop work and exit; preserve draft", "Chat"},
     ChatCommand{"/exit", "", "Alias for /quit", "Chat"},
+    ChatCommand{"/about", "",
+                "Blackbird version, build, and runtime info (immediate in TUI)",
+                "Chat"},
+    ChatCommand{"/version", "", "Alias for /about (immediate in TUI)", "Chat"},
     ChatCommand{"/provider", "[ID [MODEL]]",
                 "Switch provider (and optional model) or pick interactively",
                 "Session"},
@@ -148,8 +153,8 @@ const std::array builtin_commands{
         "/send", "JSON",
         "Address direction by run_id, message_id, from, text; next request boundary",
         "Participants"},
-    ChatCommand{"/join", "JSON",
-                "Seal run_ids, drain accepted directions, return in declared order",
+    ChatCommand{"/join", "[@handle|CODE|url] | JSON",
+                "Join a live party room (or seal participant run_ids with JSON)",
                 "Participants"},
     ChatCommand{
         "/await", "JSON",
@@ -215,6 +220,19 @@ const std::array builtin_commands{
                 "[status|health|whoami|resolve HANDLE|friends|friend add/accept/deny|"
                 "party create/info/invite/join/attach/detach/leave|watch]",
                 "Manage multiplayer.tech account, friends, presence & live P2P parties",
+                "Command Post"},
+    ChatCommand{"/login", "[--no-browser]",
+                "Sign in to multiplayer.tech for live parties and friends",
+                "Command Post"},
+    ChatCommand{"/invite", "[@handle]",
+                "Create a live party room and optionally invite a friend",
+                "Command Post"},
+    ChatCommand{"/friends", "",
+                "List friends and who is online or in a party (alias: /who)",
+                "Command Post"},
+    ChatCommand{"/add", "@handle",
+                "Send or accept a friend request on multiplayer.tech", "Command Post"},
+    ChatCommand{"/leave", "", "Leave the currently attached live party room",
                 "Command Post"},
     ChatCommand{"/doctor", "[--offline] [--no-update-check]",
                 "Run zero-secret local & online diagnostics (binary, auth, API, relay)",
@@ -648,7 +666,7 @@ std::string terminal_key_help() {
          "  Ctrl-G       Edit current draft in $VISUAL/$EDITOR (idle only)\n"
          "  Ctrl-Space/T Search commands; arrows select, Enter loads, Esc backs out\n"
          "  Up / Down    Move between draft lines; history at first/last line\n"
-         "  Ctrl-P / N   Explicit history; restores your draft and cursor\n"
+         "  Ctrl-P / N   Prompt history (also Alt-Up / Down); restores draft\n"
          "  Left / Right Move within the draft\n"
          "  Ctrl-A / E   Start / end of line (also Home / End)\n"
          "  Ctrl-Home/End Start / end of draft\n"
@@ -671,7 +689,7 @@ std::string terminal_key_help() {
          "               Ctrl-Left/Right: list pages or output pages by focus\n"
          "  PTY input    Keys and Ctrl-C reach selected command; Ctrl-B returns\n"
          "  Ctrl-Q       Stop and exit; preserve unsent draft\n"
-         "  PgUp / PgDn  Scroll transcript\n"
+         "  PgUp / PgDn  Scroll transcript (also Shift-Up / Down or trackpad wheel)\n"
          "  Mouse / Copy Native terminal drag-select active by default; wheel scrolls\n"
          "               via alternate scroll. /mouse on or BLACKBIRD_MOUSE=1 opts\n"
          "               into SGR mouse reporting (Shift/Option-drag selects).\n"
@@ -682,6 +700,21 @@ std::vector<std::string> terminal_builtin_names() {
   for (const auto &c : builtin_commands)
     names.push_back(c.name);
   return names;
+}
+std::string terminal_about() {
+#ifdef BLACKBIRD_VERSION_STRING
+  constexpr std::string_view version_str = BLACKBIRD_VERSION_STRING;
+#else
+  constexpr std::string_view version_str = "blackbird (unknown version)";
+#endif
+  std::string out = "Blackbird\n";
+  out += "  Version:  " + std::string{version_str} + "\n";
+  out += "  Engine:   C++23 · Lua 5.5.1 · SQLite 3.54.1 · OpenSSL 3\n";
+  out += "  Web:      https://multiplayer.tech · https://clank.party\n";
+  out += "  Source:   https://github.com/antimeme-ai/blackbird (MIT)\n";
+  out +=
+      "  Tools:    /doctor (health) · /upgrade --check (updates) · /help (commands)\n";
+  return out;
 }
 std::string terminal_help() {
   const auto catalog = command_catalog();
@@ -1355,6 +1388,12 @@ ChatRow terminal_party_strip(const PartyChatPane &pane, std::size_t max_cells) {
       row.push_back({" · ", Ink::border});
       row.push_back({card_badge, card_ink});
       row.push_back({" " + card_text, Ink::normal});
+    } else if (!snap.room_topic.empty() && tier.include_secondary_status) {
+      const std::string clean_topic = sanitize_strip_text(snap.room_topic, 40U);
+      if (!clean_topic.empty()) {
+        row.push_back({" · ", Ink::border});
+        row.push_back({"Topic: " + clean_topic, Ink::muted});
+      }
     }
     row.push_back({tier.long_hint ? full_hint : short_hint,
                    unread > 0 ? Ink::selected : Ink::muted});
@@ -2015,10 +2054,16 @@ InputResult Composer::feed(char byte, RawUiInput *raw, bool inspecting) {
     auto result = feed_impl(byte, raw, inspecting);
     if (!result.source.record.ordinal) {
       const auto action = result.action;
-      const auto length = result.text.size();
       if (action == InputAction::choose_command || action == InputAction::submit ||
           action == InputAction::select_view ||
           action == InputAction::answer_question || action == InputAction::party_send) {
+        std::string redacted_storage;
+        std::string_view logged_text = result.text;
+        if (result.text.find('#') != std::string::npos) {
+          redacted_storage = mp::redact_invite_secrets(result.text);
+          logged_text = redacted_storage;
+        }
+        const auto logged_length = logged_text.size();
         const auto ref =
             raw_ui_emit(4010,
                         std::array{ByteView{raw->feed.lane},
@@ -2027,12 +2072,12 @@ InputResult Composer::feed(char byte, RawUiInput *raw, bool inspecting) {
                                    detail::raw_native_field(action),
                                    detail::raw_native_field(cursor_),
                                    detail::raw_native_field(text_.size()),
-                                   detail::raw_native_field(length),
-                                   detail::raw_string_field(result.text)},
+                                   detail::raw_native_field(logged_length),
+                                   detail::raw_string_field(logged_text)},
                         RawPartition::data, raw->data);
         if (!ref.ordinal)
           throw Error{ErrorCode::audit_unavailable};
-        result.source = {ref, 0, length};
+        result.source = {ref, 0, logged_length};
       } else {
         const auto ref =
             raw_ui_emit(4010,
@@ -2302,6 +2347,15 @@ InputResult Composer::feed_impl(char byte, RawUiInput *raw, bool inspecting) {
         kill(cursor_, word_right(text_, cursor_));
       if (escape_ == "\x1b\x7f" || escape_ == "\x1b\x08")
         kill(word_left(text_, cursor_), cursor_);
+      if (escape_ == "\x1b[1;3A" || escape_ == "\x1b[1;3B") {
+        history(escape_ == "\x1b[1;3A");
+      }
+      if (escape_ == "\x1b[1;2A" || escape_ == "\x1b[1;2B") {
+        const auto scroll_act =
+            escape_ == "\x1b[1;2A" ? InputAction::scroll_up : InputAction::scroll_down;
+        escape_.clear();
+        return {scroll_act, {}};
+      }
       if (escape_ == "\x1b[3~" && cursor_ < text_.size())
         text_.erase(cursor_, next(text_, cursor_) - cursor_);
     }
@@ -2448,16 +2502,23 @@ InputResult Composer::feed_impl(char byte, RawUiInput *raw, bool inspecting) {
       slash_open_ = false;
     }
     auto result = text_;
+    std::string redacted_storage;
+    std::string_view logged_result = result;
+    if (result.find('#') != std::string::npos) {
+      redacted_storage = mp::redact_invite_secrets(result);
+      logged_result = redacted_storage;
+    }
     if (raw && raw->enabled && raw_enabled()) {
       const auto action = InputAction::submit;
-      const auto length = result.size();
+      const auto length = logged_result.size();
       const auto ref = raw_ui_emit(
           4010,
           std::array{
               ByteView{raw->feed.lane}, detail::raw_native_field(raw->feed.ordinal),
               detail::raw_native_field(raw->index), detail::raw_native_field(action),
               detail::raw_native_field(cursor_), detail::raw_native_field(text_.size()),
-              detail::raw_native_field(length), detail::raw_string_field(result)},
+              detail::raw_native_field(length),
+              detail::raw_string_field(logged_result)},
           RawPartition::data, raw->data);
       if (!ref.ordinal)
         throw Error{ErrorCode::audit_unavailable};
@@ -2465,7 +2526,7 @@ InputResult Composer::feed_impl(char byte, RawUiInput *raw, bool inspecting) {
     }
     if (!result.empty() && result != "/quit" && result != "/exit" &&
         !terminal_is_bang_shell_command(result)) {
-      history_.push_back(result);
+      history_.push_back(redacted_storage.empty() ? result : redacted_storage);
       history_capture_bound_ = trim_history(history_);
     }
     text_.clear();
@@ -3819,7 +3880,8 @@ void TerminalUI::run(const std::function<void(std::string_view)> &perform,
         return returned(false);
       }
       launch.stage(4);
-      transcript.append(ChatKind::user, prompt, false, original.record);
+      transcript.append(ChatKind::user, mp::redact_invite_secrets(prompt), false,
+                        original.record);
       if (transfer)
         transfer->stage_before_launch();
       busy = true;
@@ -5793,11 +5855,19 @@ void TerminalUI::run(const std::function<void(std::string_view)> &perform,
                   raw_text.back() == '\r'))
             raw_text.remove_suffix(1);
           if (!raw_text.empty()) {
-            const std::string target_prefix = raw_text.starts_with('@')
-                                                  ? std::string{}
-                                                  : party_pane.selected_target() + " ";
-            const std::string cmd =
-                "/party say " + target_prefix + std::string{raw_text};
+            const bool is_irc_slash =
+                raw_text.starts_with("/me ") || raw_text.starts_with("/nick ") ||
+                raw_text == "/topic" || raw_text.starts_with("/topic ") ||
+                raw_text == "/names" || raw_text.starts_with("/names ");
+            std::string cmd;
+            if (is_irc_slash) {
+              cmd = std::string{raw_text};
+            } else {
+              const std::string target_prefix =
+                  raw_text.starts_with('@') ? std::string{}
+                                            : party_pane.selected_target() + " ";
+              cmd = "/party say " + target_prefix + std::string{raw_text};
+            }
             party_pane.clear_composer();
             dispatch_synthetic_command(cmd, keyboard_read);
           }
@@ -5822,6 +5892,37 @@ void TerminalUI::run(const std::function<void(std::string_view)> &perform,
         }
         keyboard_process.progress(static_cast<std::size_t>(i) + 1);
         continue;
+      }
+      // Alternate-scroll (?1007h) translates trackpad/mouse-wheel scrolling into
+      // Up/Down cursor sequences when SGR mouse reporting is off so native terminal
+      // drag-selection stays intact. Route those cursor sequences to chat scroll
+      // when we are in the main chat view (and either already scrolled up, idle on
+      // an empty prompt outside history, or receiving a multi-tick scroll burst).
+      if (!mouse_emitted && alt_scroll_emitted && !inspection_focused() &&
+          !composer.palette_open() && !composer.slash_open() &&
+          !composer.choices_open() && !composer.escape_pending() &&
+          !composer.pasted() && composer.text().find('\n') == std::string::npos &&
+          i + 2 < count && bytes[i] == '\x1b' &&
+          (bytes[i + 1] == '[' || bytes[i + 1] == 'O') &&
+          (bytes[i + 2] == 'A' || bytes[i + 2] == 'B')) {
+        const bool is_burst = i + 5 < count && bytes[i + 3] == '\x1b' &&
+                              (bytes[i + 4] == '[' || bytes[i + 4] == 'O') &&
+                              (bytes[i + 5] == 'A' || bytes[i + 5] == 'B');
+        const bool should_scroll =
+            is_burst || scroll > 0 ||
+            (composer.text().empty() && !composer.browsing_history());
+        if (should_scroll) {
+          const bool up = bytes[i + 2] == 'A';
+          if (up)
+            scroll += 1;
+          else
+            scroll -= std::min(scroll, std::size_t{1});
+          welcoming = false;
+          redraw = true;
+          keyboard_process.progress(static_cast<std::size_t>(i) + 3);
+          i += 2;
+          continue;
+        }
       }
       const bool was_escape = composer.escape_pending();
       auto result = keyboard_process.run([&] {
@@ -6350,9 +6451,11 @@ void TerminalUI::run(const std::function<void(std::string_view)> &perform,
                 finish_action();
                 break;
               }
-            } else if (result.text == "/help" || result.text == "/keys") {
-              transcript += "\n" + (result.text == "/help" ? terminal_help()
-                                                           : terminal_key_help());
+            } else if (result.text == "/help" || result.text == "/keys" ||
+                       result.text == "/about" || result.text == "/version") {
+              transcript += "\n" + (result.text == "/help"   ? terminal_help()
+                                    : result.text == "/keys" ? terminal_key_help()
+                                                             : terminal_about());
               scroll = 0;
             } else if (result.text == "/queue") {
               transcript +=

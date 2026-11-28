@@ -28,6 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/determinate-nix-action@v3
+      - name: Check bootstrap detection without changing host packages
+        run: python3 .github/tests/bootstrap.py
       - name: Build and smoke-check from source
         run: nix flake check -L
       - name: Dev shell provides every prerequisite

@@ -814,6 +814,11 @@ int main() {
         check(terminal_help().find("/resume") != std::string::npos);
         check(terminal_help().find("Alt+F cockpit") != std::string::npos);
         check(terminal_key_help().find("Alt+F") != std::string::npos);
+        check(terminal_help().find("/about") != std::string::npos);
+        check(terminal_help().find("/version") != std::string::npos);
+        check(terminal_about().find("blackbird v") != std::string::npos);
+        check(terminal_about().find("https://multiplayer.tech") != std::string::npos);
+        check(terminal_command_hint("/about").starts_with("/about"));
         check(terminal_command_hint("/cwd").starts_with("/cwd"));
         check(terminal_command_hint("/resume").starts_with("/resume"));
 
@@ -1185,6 +1190,22 @@ int main() {
       require(drain_pty(mouse_off_out, "\x1b[?1006l\x1b[?1002l\x1b[?1000l", 3000),
               "/mouse off must disable SGR mouse reporting");
 
+      // Alternate-scroll (?1007h) translates trackpad/wheel into Up/Down cursor
+      // bursts; when SGR mouse reporting is off on an empty composer, they must
+      // scroll the transcript (showing "Up " in the status bar) without capturing
+      // native drag-selection.
+      for (int ln = 0; ln < 30; ++ln) {
+        send_pty("/about\r");
+      }
+      std::string filled_out;
+      require(drain_pty(filled_out, "Version:", 3000),
+              "PTY must accumulate scrollable transcript lines");
+      std::string scrolled_out;
+      send_pty("\x1b[A\x1b[A\x1b[A");
+      require(
+          drain_pty(scrolled_out, "Up ", 3000),
+          "alternate-scroll Up arrows must scroll chat transcript while mouse is off");
+
       // Exit via /quit -> disables alternate-scroll (?1007l).
       std::string exit_out;
       send_pty("/quit\r");
@@ -1196,6 +1217,27 @@ int main() {
                   WEXITSTATUS(wstatus) == 0,
               "PTY child must exit cleanly with code 0");
       ::close(master);
+    }
+
+    // Composer submission of canonical #fragment invite URLs MUST return the full
+    // raw URL (preserving `#<secret>` for `/join`) while NEVER storing `<secret>`
+    // in prompt history.
+    {
+      Composer frag_composer;
+      const std::string secret = "SecretFragToken_0123456789abcdef0123456789a";
+      const std::string cmd = "/join https://multiplayer.tech/p/i/9876543210#" + secret;
+      frag_composer.draft(cmd);
+      const auto res = frag_composer.feed('\r');
+      require(res.action == InputAction::submit, "composer submit action");
+      require(res.text == cmd,
+              "composer submit must pass raw #fragment URL to /join intact");
+      const auto st = frag_composer.state();
+      require(st.history.size() == 1U, "composer history records submitted command");
+      require(st.history[0].find(secret) == std::string::npos,
+              "composer history MUST NEVER store #fragment invite secret");
+      require(st.history[0] ==
+                  "/join https://multiplayer.tech/p/i/9876543210#[REDACTED]",
+              "composer history must redact #fragment invite secret");
     }
 
     std::filesystem::remove_all(dir);

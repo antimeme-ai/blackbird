@@ -14340,3 +14340,58 @@ Blackbird must not present itself as another product.
 - **Changes:** `flake.nix` now builds from source (LLVM 23 libc++ stdenv, Lua 5.5.1, OpenSSL 3, vendored Cargo deps for iroh) with the installer's offline smoke as its install check; `packages.blackbird-bin` wraps the published v0.8.1 tarball; `devShells.default` carries the full toolchain; `flake.lock` pins nixpkgs. Optional `.envrc` (Nix, else mise) and `mise.toml` (cmake/ninja/python/rust plus `doctor`/`deps`/`build`/`test`/`install`/`run` tasks). `scripts/bootstrap [--check]` reports or installs host prerequisites via Homebrew or apt. CMake accepts any LLVM Clang 23.x (exact patch stays pinned by `scripts/rigor`), finds `clang++-23` on Linux, and `BLACKBIRD_STATIC_OPENSSL=auto` falls back to shared libraries when static archives are absent. New portable `dev` preset. Installers pick the `mv` flag by flavour. README leads with a one-command install table. `.github/workflows/nix.yml` runs `nix flake check` on macOS and Linux.
 - **Verified (macOS 27 arm64, no Homebrew LLVM/Lua):** `nix build` (pure closure, smoke passes); `nix develop -c scripts/install-blackbird --prefix SCRATCH`; `dev` preset full build (625 targets, `-Werror`) on Nix clang 23.1.3; `.envrc` Nix and mise branches; `scripts/install-release.sh` into scratch prefixes with GNU and BSD `mv`, including re-install; `scripts/check-release-packaging`; the new CMake compiler error on AppleClang. `ctest --preset dev` in the Nix shell: 334/351. `foundation_api` (Nix `-L` flags under `-Werror`) and `os_sandbox` (Seatbelt blocks Nix coreutils' store reads) are shell artifacts; 13 Unicode/TUI rendering tests and `profile_reader_lua_model` fail too, unchanged under `LC_ALL=en_US.UTF-8`. Not isolated between this host's macOS 27 `wcwidth` tables and Nix's libc++ 23.1.3 runtime (Homebrew clang links Apple's). `scripts/rigor` cannot run on this host (pinned to absent tool paths).
 - **For the operator to decide:** relaxing the exact CMake patch gate to the LLVM 23 series; attaching `install-release.sh` to v0.8.0 so the documented `releases/latest` URL resolves.
+
+## 2026-11-27 — Release `v0.9.0`: MLS (RFC 9420) End-to-End Encryption, Unified Rust Staticlib, and `BrakesGate` Hardening
+
+- **Wave 2 Security & Party UX Hardening (`include/blackbird/{brakes_policy,command_post_tools,mp_client,party_chat}.hpp`, `src/{brakes_policy,command_post_cli,command_post_tools,command_post_tui,main,mp_client,terminal}.cpp`, `tests/{brakes_policy,command_post_tools,terminal}_test.cpp`):**
+  - Hardened `BrakesGate` with persistent multi-account taint tracking and strict `is_browser` taint latching even under the operator's own `@handle` so untrusted browser-origin frames cannot bypass Brakes isolation.
+  - Added `#fragment` invite URL parsing with automatic secret redaction across CLI/TUI logs and errors, and cleaned up empty `room_code` UI rendering in the Party Strip and Party Pane.
+- **MLS (RFC 9420) E2EE (`crates/mp-mls/`, `crates/blackbird-p2p/`, `include/blackbird/{mp_mls,mp_protocol,mp_room_v2}.hpp`, `src/{mp_mls,mp_protocol,mp_room_v2}.cpp`, `tests/{mp_mls,mp_room_v2}_test.cpp`):**
+  - Vendored self-contained `crates/mp-mls` (`openmls = "=0.9.2"`) and unified `iroh v1.5.0` P2P + `mp-mls` into the single panic-safe C-ABI staticlib `libblackbird_p2p.a` (`crates/blackbird-p2p/src/mls_ffi.rs`, `crates/blackbird-p2p/include/blackbird_mls_abi.h`).
+  - Implemented C++23 RAII `MpMlsEngine` with persistent MLS state, macOS (`com.apple.metadata:com_apple_backup_excludeItem`) / Linux backup exclusion, exact `512 / 2048 / 8192 / 24000 B` message padding buckets, Tier 0–3 verification states with `epoch_authenticator` export, authenticated `BrakesGate` provenance binding, and historical catch-up non-triggering so replayed encrypted room history never fires live agent mentions.
+- **Self-Contained Release Packaging (`CMakeLists.txt`, `.github/workflows/release.yml`):**
+  - Bumped `BLACKBIRD_RELEASE_VERSION` to `v0.9.0`, added `crates/mp-mls` dependency tracking in CMake, and pinned `dtolnay/rust-toolchain@stable` (`rustc >= 1.91`, Rust 2024 edition) across both `macos-15` and `ubuntu-24.04` release runners.
+
+## 2026-11-27 — Release `v0.9.1`: Live MLS Mode-1 Room Wiring, 2-Step Cloud-Bind, Sibling-Device Multi-Server Fleet, and Classic IRC Chat
+
+- **Live MLS `e2ee_mode = 1` Lifecycle (`include/blackbird/{mp_client,mp_mls,mp_room_v2}.hpp`, `src/{mp_client,mp_mls,mp_room_v2,main}.cpp`, `crates/mp-mls/`, `crates/blackbird-p2p/`):**
+  - Defaulted `rooms/create` and `rooms/invite` to `e2ee_mode = 1` (preserving opt-in `e2ee_mode = 0` legacy compatibility) and parsed `e2ee_mode` + `party_ds_pubkey_b64` across REST and `hello`.
+  - Implemented 2-step `POST /v1/accounts/me/mls/cloud-bind` for cloud-managed (`custody_mode = 0`) accounts (`sign_pop` -> local verification of `"mp-mls-dev-pop-v1:" || SHA-256(body[108] || root_sig[64])` -> Ed25519 PoP -> `MpMlsDeviceBindingV1` + `AccountDeviceListV1`), while keeping self-custody (`custody_mode = 1`) local signing intact.
+  - Wired creator MLS bootstrap, joiner & same-account sibling-device direct KeyPackage/Welcome join (`commit_add_sibling_device`), tentative commit verification & `CommitAckV1` submission, finalized commit catch-up, and strict fail-closed refusal without disconnecting valid mode-1 sessions awaiting Welcome.
+- **Classic IRC Chat Charm (`include/blackbird/party_chat.hpp`, `src/{party_chat,party_lobby,mp_room_v2,terminal,main}.cpp`):**
+  - Added IRC joinlines/partlines (`-->` / `<--`), per-session `/nick <name>` (sanitized 1..32 chars, always paired with verified `@handle`), `/me <action>`, `/topic [text]`, `/names`, and crisp `[HH:MM]` timestamps.
+  - In `e2ee_mode = 1` rooms, `/nick`, `/me`, and `/topic` travel exclusively inside encrypted `e2ee_app` JSON payloads (`{"mp_irc":1,"t":"nick"|"me"|"topic",...}`) so the server never sees clear metadata.
+
+## 2026-11-28 — Finish Nix/mise delivery for upstream
+
+- The operator explicitly requested a fork and an upstream PR. Reused the owned
+  `phall1/blackbird-1` fork and its existing `dx/zero-friction-build` branch; merged
+  current upstream without rewriting published history. Kept upstream's narrower
+  Clang 23.1.x qualification range rather than the branch's earlier 23.x change.
+- Concrete scope: make source and prebuilt Nix installs work on the current MLS
+  tree, make the development shell and mise tasks usable from a fresh checkout,
+  retain optional plain CMake workflows, and document reproducible entry points.
+  Direct checks are native Nix builds/install smoke, all-system flake evaluation,
+  mise setup/doctor/configure, installer regression checks and configuration syntax.
+  One independent review and its targeted fixes bound the completion pass.
+- Updated canonical GitHub references to `antimeme-ai`, pinned the prebuilt v0.9.1
+  release with GitHub asset SHA-256 digests, isolated its install checks from real
+  credentials, included it in flake checks, and pinned mise build tool versions.
+  Added Nix/mise installation, development, GC-root and update documentation.
+- The tracked commit hook cannot start on this host: `scripts/rigor doctor` fails
+  because `/opt/homebrew/Cellar/llvm/23.1.2/bin/clang++` is absent. The operator
+  explicitly approved a per-command hook override for this packaging-only PR,
+  using actual Nix and relevant tooling checks instead. The tracked hook and
+  exact-version qualification profiles remain unchanged.
+- The independent review found five concrete delivery defects; fixes and limits
+  are recorded in `papers/2026-11-28-nix-mise-review.md`. Source Nix packages pin
+  runtime executable paths; prebuilt/direct CMake FHS limitations remain explicit.
+  Native bootstrap now detects insufficient CMake/OpenSSL and missing libc++
+  independently, with checksum-pinned replacements rather than distro guesses.
+- Direct checks passed: five offline bootstrap fixtures, release packaging and
+  verified-installer regressions, ShellCheck for all touched shell files, Nix
+  formatting, all-system flake evaluation, JSON/TOML parsing and local doc links.
+  `mise install`, Nix-shell `mise run doctor` (including real C++23 compile/link)
+  and the portable `dev` CMake configure pass. Native apt provisioning was not run
+  on macOS. Upstream-only whitespace in `LAN_Party.md` and `crates/mp-mls/Cargo.toml`
+  was left untouched; the task diff against upstream has no whitespace errors.

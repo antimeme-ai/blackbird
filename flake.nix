@@ -4,7 +4,7 @@
   # Opt-in. Nothing in the repository requires Nix; this is one of three
   # equivalent entry points (Nix, mise, plain CMake). See README.md.
   #
-  #   nix run   github:antimemeai/blackbird        # try it, no checkout
+  #   nix run   github:antimeme-ai/blackbird       # try it, no checkout
   #   nix build                                     # ./result/bin/blackbird from this checkout
   #   nix develop                                   # pinned toolchain shell (or `direnv allow`)
   #   nix run .#blackbird-bin                       # the published release tarball
@@ -92,6 +92,22 @@
               substituteInPlace CMakeLists.txt \
                 --replace-fail 'set(BLACKBIRD_GIT_COMMIT "unknown")' \
                                'set(BLACKBIRD_GIT_COMMIT "${shortRev}")'
+              # NixOS has no /usr/bin tool tree. Pin runtime executables in the
+              # closure rather than depending on the invoking user's PATH.
+              substituteInPlace include/blackbird/{openai,provider_auth}.hpp \
+                --replace-fail '"/usr/bin/curl"' '"${lib.getExe pkgs.curl}"'
+              substituteInPlace include/blackbird/provider_auth.hpp \
+                --replace-fail '"/usr/bin/openssl"' '"${lib.getExe pkgs.openssl}"'
+              substituteInPlace include/blackbird/peer_identity.hpp \
+                --replace-fail '"/usr/bin/ssh-keygen"' '"${pkgs.openssh}/bin/ssh-keygen"'
+              substituteInPlace include/blackbird/party_dispatch.hpp \
+                --replace-fail '"/usr/bin/ssh"' '"${pkgs.openssh}/bin/ssh"'
+              substituteInPlace src/{observations,worktree_lease}.cpp \
+                --replace-fail '"/usr/bin/git"' '"${lib.getExe pkgs.git}"'
+              substituteInPlace src/sqlite_workbench.cpp \
+                --replace-fail '"/usr/bin/sqlite3"' '"${lib.getExe pkgs.sqlite}"'
+              substituteInPlace include/blackbird/decision_models.hpp \
+                --replace-fail 'curl_executable = "curl"' 'curl_executable = "${lib.getExe pkgs.curl}"'
             '';
 
             resourceRoot = "${placeholder "out"}/lib/blackbird/share/blackbird";
@@ -154,7 +170,7 @@
               mkdir -p "$HOME"
               # Capture to files: `cmd | grep -q` trips pipefail with SIGPIPE.
               "$out/bin/blackbird" --version > "$TMPDIR/version"
-              grep '^blackbird ${shortRev} ' "$TMPDIR/version"
+              grep -E '^blackbird v[0-9]+\.[0-9]+\.[0-9]+ \(${shortRev}, ' "$TMPDIR/version"
               "$out/bin/blackbird" --help >/dev/null
               "$out/bin/blackbird" auth providers >/dev/null
               cat > "$TMPDIR/smoke.lua" <<'LUA'
@@ -170,7 +186,7 @@
 
             meta = {
               description = "Native C++23 + Lua 5.5.1 coding harness and sovereign multi-agent Command Post";
-              homepage = "https://github.com/antimemeai/blackbird";
+              homepage = "https://github.com/antimeme-ai/blackbird";
               license = lib.licenses.mit;
               mainProgram = "blackbird";
               platforms = systems;
@@ -217,9 +233,18 @@
         }
       );
 
-      checks = forAllSystems (pkgs: {
-        inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) blackbird;
-      });
+      checks = forAllSystems (
+        pkgs:
+        let
+          packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+        in
+        {
+          inherit (packages) blackbird;
+        }
+        // pkgs.lib.optionalAttrs (packages ? blackbird-bin) {
+          inherit (packages) blackbird-bin;
+        }
+      );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };

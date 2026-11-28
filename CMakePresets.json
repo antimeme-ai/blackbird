@@ -24,7 +24,7 @@
     },
     {
       "name": "dev",
-      "displayName": "Portable debug (any LLVM 23 on PATH or Homebrew)",
+      "displayName": "Portable debug (LLVM 23.1.x on PATH or Homebrew)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {

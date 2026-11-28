@@ -19,9 +19,9 @@ One command from a fresh shell. Pick the row that matches your machine.
 
 | You have | Run | You get |
 | --- | --- | --- |
-| macOS arm64 or Linux x86_64 | `curl -fsSL https://raw.githubusercontent.com/antimemeai/blackbird/master/scripts/install-release.sh \| sh` | The SHA-256-verified prebuilt release at `~/.local/bin/blackbird` |
-| Nix | `nix profile install github:antimemeai/blackbird` | A source build on `PATH` (any macOS or Linux) |
-| Nix, just trying it | `nix run github:antimemeai/blackbird` | A source build, run once, nothing installed (`#blackbird-bin` for the prebuilt) |
+| macOS arm64 or Linux x86_64 | `curl -fsSL https://raw.githubusercontent.com/antimeme-ai/blackbird/master/scripts/install-release.sh \| sh` | The SHA-256-verified prebuilt release at `~/.local/bin/blackbird` |
+| Nix | `nix profile install github:antimeme-ai/blackbird` | A source build on `PATH` (Apple Silicon macOS, arm64 or x86_64 Linux) |
+| Nix, just trying it | `nix run github:antimeme-ai/blackbird` | A source build, run once, nothing installed (`#blackbird-bin` for the prebuilt) |
 
 Then:
 
@@ -33,22 +33,24 @@ blackbird                  # start a session
 ### From a checkout
 
 ```sh
-git clone https://github.com/antimemeai/blackbird && cd blackbird
+git clone https://github.com/antimeme-ai/blackbird && cd blackbird
 ```
 
 | Toolchain | Build and install | Develop |
 | --- | --- | --- |
 | Nix | `nix build` → `./result/bin/blackbird` | `nix develop`, or `direnv allow` once |
-| mise | `mise install && mise run deps && mise run install` | `mise run build` · `mise run test` · `mise run run` |
+| mise | `mise trust && mise install && mise run deps && mise run install` | `mise run build` · `mise run test` · `mise run run` |
 | Homebrew / apt | `scripts/bootstrap && scripts/install-blackbird` | `cmake --preset dev && cmake --build --preset dev` |
 
-A source build needs LLVM Clang 23 with libc++, Lua 5.5.1, OpenSSL 3, CMake ≥ 3.28,
-Ninja and Python 3; Cargo is optional and adds the iroh P2P transport.
+A source build needs LLVM Clang 23.1.x with libc++, Lua 5.5.1, OpenSSL ≥ 3.2 (Argon2), CMake ≥ 4.3,
+Ninja and Python 3; Cargo adds the iroh P2P transport and MLS encryption
+(included by default with Nix and mise).
 `scripts/bootstrap --check` reports what is missing and changes nothing;
 `scripts/bootstrap` installs it with Homebrew on macOS, or apt (with apt.llvm.org and a
-checksum-verified Lua build) on Debian and Ubuntu. Nix needs none of this.
+checksum-verified Lua, CMake and private static OpenSSL builds where needed) on
+Debian and Ubuntu. Nix needs none of this.
 
-Nix, direnv and mise are all opt-in. `.envrc` does nothing until you `direnv allow`;
+Nix, direnv and mise are all opt-in. With nix-direnv installed, `.envrc` does nothing until you `direnv allow`;
 it then loads the Nix dev shell if Nix is installed, otherwise mise's tools.
 
 `scripts/install-blackbird` builds the `release` preset, smoke-checks it offline and

@@ -8,15 +8,15 @@
   patchelf,
 }:
 let
-  version = "0.8.1";
+  version = "0.9.1";
   sources = {
     aarch64-darwin = {
       target = "darwin-arm64";
-      hash = "sha256-yMZCBrcE2386IXPMiq5pW7/ClABA3CV4aMoyf7a5Fvs=";
+      hash = "sha256-8839l9xaKUs/Sw3A9tMOhlR9gjH+hvYWZzmgeVAVaXU=";
     };
     x86_64-linux = {
       target = "linux-x86_64";
-      hash = "sha256-5xq9pVyn6QoPWkaj/Lj+nDfHGzPtBCLlmkywWsaGOYg=";
+      hash = "sha256-dQUKq0KNIRwf4wvGr6Oh1OHdvq5pjd7HhE6aLCHlyHc=";
     };
   };
   system = stdenv.hostPlatform.system;
@@ -30,7 +30,7 @@ stdenv.mkDerivation {
   inherit version;
 
   src = fetchurl {
-    url = "https://github.com/antimemeai/blackbird/releases/download/v${version}/${dist}.tar.gz";
+    url = "https://github.com/antimeme-ai/blackbird/releases/download/v${version}/${dist}.tar.gz";
     inherit (source) hash;
   };
   sourceRoot = dist;
@@ -71,15 +71,20 @@ stdenv.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    "$out/bin/blackbird" --version | grep -q '^blackbird '
+    export HOME="$TMPDIR/home" BLACKBIRD_AUTH_HOME="$TMPDIR/auth"
+    mkdir -p "$HOME"
+    "$out/bin/blackbird" --version > "$TMPDIR/version"
+    grep '^blackbird ' "$TMPDIR/version"
+    "$out/bin/blackbird" --help >/dev/null
+    "$out/bin/blackbird" auth providers >/dev/null
     test -f "$out/lib/blackbird/share/blackbird/programs/turn.lua"
     runHook postInstallCheck
   '';
 
   meta = {
     description = "Blackbird prebuilt release binaries";
-    homepage = "https://github.com/antimemeai/blackbird";
-    changelog = "https://github.com/antimemeai/blackbird/releases/tag/v${version}";
+    homepage = "https://github.com/antimeme-ai/blackbird";
+    changelog = "https://github.com/antimeme-ai/blackbird/releases/tag/v${version}";
     license = lib.licenses.mit;
     mainProgram = "blackbird";
     platforms = builtins.attrNames sources;
