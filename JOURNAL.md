@@ -14354,3 +14354,16 @@ Blackbird must not present itself as another product.
 - **Classic IRC Chat Charm (`include/blackbird/party_chat.hpp`, `src/{party_chat,party_lobby,mp_room_v2,terminal,main}.cpp`):**
   - Added IRC joinlines/partlines (`-->` / `<--`), per-session `/nick <name>` (sanitized 1..32 chars, always paired with verified `@handle`), `/me <action>`, `/topic [text]`, `/names`, and crisp `[HH:MM]` timestamps.
   - In `e2ee_mode = 1` rooms, `/nick`, `/me`, and `/topic` travel exclusively inside encrypted `e2ee_app` JSON payloads (`{"mp_irc":1,"t":"nick"|"me"|"topic",...}`) so the server never sees clear metadata.
+
+## 2026-11-28 — Nix/mise packaging
+
+Nix owns the pinned compiler, libraries, source build and offline install smoke;
+mise delegates to Nix. Operator correction removes the duplicate bootstrap,
+new Python tests, binary-release wrapper and extra presets. Existing upstream
+build dependencies are unchanged. Native installer changes are out of scope.
+Verify with `nix flake check`, all-system evaluation and mise task execution.
+The operator approved a packaging-only hook override: its pinned Homebrew LLVM
+path is absent here. No full `scripts/rigor` pass is claimed.
+Independent review found one stale preset path in the README; corrected.
+Rebuilt through mise: native source build and offline Lua/PTY install smoke pass.
+All-system evaluation, dev-shell configure, argument forwarding and formatting pass.

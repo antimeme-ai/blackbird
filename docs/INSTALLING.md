@@ -1,5 +1,10 @@
 # Install and update Blackbird
 
+For Nix/mise entry points, see the [README](../README.md#install).
+`nix profile install .` retains the runtime closure against garbage collection;
+`nix flake update` deliberately refreshes the pinned toolchain.
+The following instructions describe the separate native generation installer.
+
 From this configured checkout:
 
 ```sh
@@ -13,10 +18,9 @@ This host already includes `~/.local/bin` on `PATH`. Another host can select a
 prefix with `--prefix DIRECTORY` and add its `bin` directory to `PATH`. The script
 prints the installed command location; it never edits shell configuration.
 `CMAKE=/absolute/path/to/cmake` selects the CMake executable. The repository's
-portable `release` preset builds with Ninja and auto-discovers the qualified LLVM
-Clang compiler on macOS (Homebrew LLVM 23.1.2) and Linux (`clang++` 23.1.3 with
-libc++ 23.1.3) unless `CXX` is set explicitly; the script does not install a compiler,
-libraries or other dependencies.
+portable `release` preset builds with Ninja and auto-discovers LLVM Clang on
+macOS and Linux unless `CXX` is set explicitly. The selected host must still meet
+the explicit compiler-profile, Lua and library requirements in `CMakeLists.txt`.
 
 To build and activate the current local source again:
 

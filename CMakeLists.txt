@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 4.3)
 if(NOT DEFINED CMAKE_C_COMPILER AND NOT DEFINED ENV{CC})
   if(CMAKE_HOST_APPLE)
     foreach(_bb_llvm_c IN ITEMS "/opt/homebrew/opt/llvm/bin/clang" "/usr/local/opt/llvm/bin/clang")
@@ -1381,13 +1381,23 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL
 endif()
 set(BLACKBIRD_STATIC_OPENSSL "auto" CACHE STRING "Link static libcrypto.a when available: auto (Release on macOS), on, off")
 set_property(CACHE BLACKBIRD_STATIC_OPENSSL PROPERTY STRINGS auto on off)
-if(BLACKBIRD_STATIC_OPENSSL STREQUAL "on" OR
-   (BLACKBIRD_STATIC_OPENSSL STREQUAL "auto" AND NOT BLACKBIRD_DEBUG AND CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
+if(BLACKBIRD_STATIC_OPENSSL STREQUAL "on")
   set(OPENSSL_USE_STATIC_LIBS TRUE)
+elseif(BLACKBIRD_STATIC_OPENSSL STREQUAL "auto" AND NOT BLACKBIRD_DEBUG AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  # Static only when the selected OpenSSL root ships the archives. A static
+  # search elsewhere could pair these headers with another installation's
+  # libcrypto.a; without archives (e.g. a Nix dev shell) link shared libraries.
+  string(REPLACE ":" ";" _bb_openssl_roots "$ENV{OPENSSL_ROOT_DIR}")
+  foreach(_bb_openssl_root IN LISTS OPENSSL_ROOT_DIR _bb_openssl_roots)
+    if(EXISTS "${_bb_openssl_root}/lib/libcrypto.a" AND EXISTS "${_bb_openssl_root}/lib/libssl.a")
+      set(OPENSSL_USE_STATIC_LIBS TRUE)
+      break()
+    endif()
+  endforeach()
 elseif(NOT BLACKBIRD_STATIC_OPENSSL STREQUAL "off" AND NOT BLACKBIRD_STATIC_OPENSSL STREQUAL "auto")
   message(FATAL_ERROR "BLACKBIRD_STATIC_OPENSSL must be auto, on, or off")
 endif()
-find_package(OpenSSL 3.0 REQUIRED)
+find_package(OpenSSL 3.2 REQUIRED)
 target_sources(blackbird_foundation PRIVATE src/mp_protocol.cpp src/mp_client.cpp src/mp_room_v2.cpp)
 target_link_libraries(blackbird_foundation PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 add_executable(mp_protocol_test tests/mp_protocol_test.cpp)

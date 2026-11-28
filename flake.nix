@@ -1,116 +1,154 @@
 {
-  description = "Blackbird — native C++23 + Lua 5.5.1 coding harness and sovereign multi-agent Command Post";
+  description = "Blackbird native coding harness";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-  };
-
-  outputs = { self, nixpkgs }:
+  outputs =
+    { self, nixpkgs }:
     let
-      version = "0.3.0";
-
-      sources = {
-        "aarch64-darwin" = {
-          target = "darwin-arm64";
-          url = "https://github.com/antimeme-ai/blackbird/releases/download/v${version}/blackbird-v${version}-darwin-arm64.tar.gz";
-          hash = "sha256-JG9S3S7cgl8xRkZyr3SB0jsnUGrlujQxbxh8ozqgDpo=";
-        };
-        "x86_64-linux" = {
-          target = "linux-x86_64";
-          url = "https://github.com/antimeme-ai/blackbird/releases/download/v${version}/blackbird-v${version}-linux-x86_64.tar.gz";
-          hash = "sha256-w2eOG1vq2g9n4dsv05rx3nn9YCbHFCiCMSFE2O4MCeQ=";
-        };
-      };
-
-      supportedSystems = builtins.attrNames sources;
-      forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
+      systems = [
+        "aarch64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      packages = forAllSystems (system:
+      packages = forAllSystems (
+        pkgs:
         let
-          pkgs = import nixpkgs { inherit system; };
-          inherit (pkgs) lib stdenv;
-          srcInfo = sources.${system};
+          inherit (pkgs) lib;
+          rev = self.shortRev or self.dirtyShortRev or "unknown";
+          tools = [
+            "blackbird"
+            "blackbird-candidate"
+            "blackbird-auth"
+            "blackbird-workflow"
+            "blackbird-colleague"
+            "blackbird-job-runner"
+            "blackbird-archive"
+            "blackbird-resource-sampler"
+            "blackbird-raw-reader"
+            "blackbird-token-usage"
+          ];
         in
-        {
-          blackbird = stdenv.mkDerivation {
+        rec {
+          default = blackbird;
+          blackbird = pkgs.llvmPackages_23.libcxxStdenv.mkDerivation (finalAttrs: {
             pname = "blackbird";
-            inherit version;
-
-            src = pkgs.fetchurl {
-              inherit (srcInfo) url hash;
-            };
-
-            sourceRoot = "blackbird-v${version}-${srcInfo.target}";
-
-            nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [
-              pkgs.patchelf
+            version = "0-unstable-${rev}";
+            src = lib.cleanSource ./.;
+            nativeBuildInputs = with pkgs; [
+              cmake
+              ninja
+              python3
+              cargo
+              rustc
+              rustPlatform.cargoSetupHook
+              makeWrapper
             ];
-
-            # Keep bundled LLVM 23 libc++ / OpenSSL 3 / Lua 5.5.1 shared libraries
-            # and $ORIGIN/../lib RPATH completely intact.
-            dontConfigure = true;
-            dontBuild = true;
-            dontStrip = true;
-            dontPatchELF = true;
-
+            buildInputs = [
+              pkgs.lua5_5
+              pkgs.openssl
+            ];
+            cargoDeps = pkgs.rustPlatform.importCargoLock {
+              lockFile = ./crates/blackbird-p2p/Cargo.lock;
+            };
+            cargoRoot = "crates/blackbird-p2p";
+            # The libc++ wrapper already supplies -stdlib=libc++.
+            env.NIX_CFLAGS_COMPILE = lib.optionalString pkgs.stdenv.hostPlatform.isLinux "-Wno-unused-command-line-argument";
+            postPatch = ''
+              substituteInPlace CMakeLists.txt \
+                --replace-fail 'set(BLACKBIRD_GIT_COMMIT "unknown")' 'set(BLACKBIRD_GIT_COMMIT "${rev}")'
+              # NixOS has no /usr/bin; retain these tools in the runtime closure.
+              substituteInPlace include/blackbird/{openai,provider_auth}.hpp \
+                --replace-fail '"/usr/bin/curl"' '"${lib.getExe pkgs.curl}"'
+              substituteInPlace include/blackbird/provider_auth.hpp \
+                --replace-fail '"/usr/bin/openssl"' '"${lib.getExe pkgs.openssl}"'
+              substituteInPlace include/blackbird/peer_identity.hpp \
+                --replace-fail '"/usr/bin/ssh-keygen"' '"${pkgs.openssh}/bin/ssh-keygen"'
+              substituteInPlace include/blackbird/party_dispatch.hpp \
+                --replace-fail '"/usr/bin/ssh"' '"${pkgs.openssh}/bin/ssh"'
+              substituteInPlace src/{observations,worktree_lease}.cpp \
+                --replace-fail '"/usr/bin/git"' '"${lib.getExe pkgs.gitMinimal}"'
+              substituteInPlace src/sqlite_workbench.cpp \
+                --replace-fail '"/usr/bin/sqlite3"' '"${lib.getExe pkgs.sqlite}"'
+              substituteInPlace include/blackbird/decision_models.hpp \
+                --replace-fail 'curl_executable = "curl"' 'curl_executable = "${lib.getExe pkgs.curl}"'
+            '';
+            resourceRoot = "${placeholder "out"}/lib/blackbird/share/blackbird";
+            cmakeFlags = [
+              "-DCMAKE_BUILD_TYPE=Release"
+              "-DBLACKBIRD_DEBUG=OFF"
+              "-DBLACKBIRD_ENABLE_IROH=on"
+              "-DBLACKBIRD_STATIC_OPENSSL=off"
+              "-DBLACKBIRD_STATIC_LUA=off"
+              "-DOPENSSL_ROOT_DIR=${lib.getDev pkgs.openssl};${lib.getLib pkgs.openssl}"
+              "-DLUA_INCLUDE_DIR=${pkgs.lua5_5}/include"
+              "-DLUA_LIBRARY=${lib.getLib pkgs.lua5_5}/lib/liblua${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+              "-DBLACKBIRD_RESOURCE_ROOT=${finalAttrs.resourceRoot}"
+            ];
+            ninjaFlags = tools;
             installPhase = ''
               runHook preInstall
-
-              mkdir -p "$out/lib/blackbird" "$out/bin"
-              cp -a bin scripts share MANIFEST "$out/lib/blackbird/"
-              if [ -d lib ]; then
-                cp -a lib "$out/lib/blackbird/"
-              fi
-
-              ${lib.optionalString stdenv.hostPlatform.isLinux ''
-                interp="$(cat "$NIX_CC/nix-support/dynamic-linker")"
-                for binfile in "$out/lib/blackbird/bin/"*; do
-                  if [ -f "$binfile" ] && [ -x "$binfile" ]; then
-                    patchelf --set-interpreter "$interp" "$binfile"
-                  fi
-                done
-              ''}
-
-              cat > "$out/bin/blackbird" <<EOF
-              #!/bin/sh
-              set -eu
-              export BLACKBIRD_SPRITE_ASSET="\''${BLACKBIRD_SPRITE_ASSET:-$out/lib/blackbird/share/blackbird/assets/sr71.png}"
-              exec "$out/lib/blackbird/scripts/blackbird" "\$@"
-              EOF
-              chmod 755 "$out/bin/blackbird"
-
+              home="$out/lib/blackbird"
+              mkdir -p "$home/bin" "$home/scripts" "$resourceRoot"
+              install -m755 ${lib.concatStringsSep " " tools} "$home/bin/"
+              cp -R "$src/programs" "$src/assets" "$src/profiles" "$resourceRoot/"
+              install -m755 "$src/scripts/blackbird" "$home/scripts/blackbird"
+              makeWrapper "$home/scripts/blackbird" "$out/bin/blackbird" \
+                --set-default BLACKBIRD_SPRITE_ASSET "$resourceRoot/assets/sr71.png"
               runHook postInstall
             '';
-
             doInstallCheck = true;
             installCheckPhase = ''
               runHook preInstallCheck
-              "$out/bin/blackbird" --version | grep -q "^blackbird "
-              test -f "$out/lib/blackbird/share/blackbird/assets/sr71.png"
-              test -f "$out/lib/blackbird/share/blackbird/programs/turn.lua"
+              export HOME="$TMPDIR/home" BLACKBIRD_AUTH_HOME="$TMPDIR/auth"
+              mkdir -p "$HOME"
+              "$out/bin/blackbird" --version > "$TMPDIR/version"
+              grep -F '(${rev}, lua 5.5.1,' "$TMPDIR/version"
+              "$out/bin/blackbird" --help >/dev/null
+              "$out/bin/blackbird" auth providers >/dev/null
+              cat > "$TMPDIR/smoke.lua" <<'LUA'
+              local result = blackbird.call('exec', {argv={'/bin/sh', '-c', 'exit 0'}, pty=true})
+              assert(result.exit_code == 0, 'PTY helper failed')
+              print('BLACKBIRD_INSTALL_SMOKE')
+              LUA
+              "$out/bin/blackbird" --plain --session "$TMPDIR/session" \
+                --workflow "$TMPDIR/smoke.lua" --once offline-install-smoke > "$TMPDIR/smoke.out"
+              grep -q BLACKBIRD_INSTALL_SMOKE "$TMPDIR/smoke.out"
               runHook postInstallCheck
             '';
-
-            meta = with lib; {
-              description = "Native C++23 + Lua 5.5.1 coding harness and sovereign multi-agent Command Post";
+            meta = {
+              description = "Native C++23 and Lua coding harness";
               homepage = "https://github.com/antimeme-ai/blackbird";
-              changelog = "https://github.com/antimeme-ai/blackbird/releases/tag/v${version}";
-              license = licenses.mit;
+              license = lib.licenses.mit;
               mainProgram = "blackbird";
-              platforms = supportedSystems;
+              platforms = systems;
             };
-          };
-
-          default = self.packages.${system}.blackbird;
+          });
         }
       );
 
-      apps = forAllSystems (system: {
-        default = {
-          type = "app";
-          program = "${self.packages.${system}.blackbird}/bin/blackbird";
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell.override { stdenv = pkgs.llvmPackages_23.libcxxStdenv; } {
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.blackbird ];
+          packages = [
+            pkgs.llvmPackages_23.clang-tools
+            pkgs.lua-language-server
+            pkgs.stylua
+          ];
+          shellHook = ''
+            export CC=${pkgs.llvmPackages_23.libcxxStdenv.cc}/bin/clang
+            export CXX=${pkgs.llvmPackages_23.libcxxStdenv.cc}/bin/clang++
+            export OPENSSL_ROOT_DIR=${pkgs.lib.getDev pkgs.openssl}:${pkgs.lib.getLib pkgs.openssl}
+            export LUA_DIR=${pkgs.lua5_5}
+            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''export NIX_CFLAGS_COMPILE="''${NIX_CFLAGS_COMPILE:-} -Wno-unused-command-line-argument"''}
+          '';
         };
       });
+      checks = forAllSystems (pkgs: {
+        inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) blackbird;
+      });
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
 }

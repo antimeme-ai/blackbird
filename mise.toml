@@ -1,0 +1,16 @@
+# Nix owns the toolchain; mise is only a task runner.
+[tasks.build]
+run = "nix build"
+
+[tasks.test]
+description = "Build and run offline package smoke checks"
+run = "nix flake check"
+
+[tasks.install]
+run = "nix profile install ."
+
+[tasks.run]
+run = "nix run . --"
+
+[tasks.dev]
+run = "nix develop"
