@@ -14395,3 +14395,11 @@ Blackbird must not present itself as another product.
   and the portable `dev` CMake configure pass. Native apt provisioning was not run
   on macOS. Upstream-only whitespace in `LAN_Party.md` and `crates/mp-mls/Cargo.toml`
   was left untouched; the task diff against upstream has no whitespace errors.
+- Native Apple Silicon macOS source and prebuilt Nix builds pass. The source
+  build completes all 196 build steps with iroh/MLS enabled, then passes version,
+  help, isolated provider catalog and offline Lua/PTY-helper installation checks.
+  Its closure directly retains curl, OpenSSL, SSH, Git and SQLite executables.
+  The prebuilt v0.9.1 passes its isolated version/help/provider checks. Build logs
+  are retained under ignored `context/nix-delivery-build*.log`. The source build
+  took 6m42s; dependencies were fetched in parallel after the initial serial
+  download path proved wasteful. No scratch worktree was created.
