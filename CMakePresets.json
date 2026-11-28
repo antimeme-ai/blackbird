@@ -23,18 +23,6 @@
       }
     },
     {
-      "name": "dev",
-      "displayName": "Portable debug (LLVM 23.1.x on PATH or Homebrew)",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "cacheVariables": {
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "CMAKE_BUILD_TYPE": "Debug",
-        "BLACKBIRD_INSTRUMENTATION": "none",
-        "BLACKBIRD_DEBUG": "ON"
-      }
-    },
-    {
       "name": "release",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
@@ -89,10 +77,6 @@
       "configurePreset": "debug"
     },
     {
-      "name": "dev",
-      "configurePreset": "dev"
-    },
-    {
       "name": "release",
       "configurePreset": "release"
     },
@@ -117,16 +101,6 @@
     {
       "name": "debug",
       "configurePreset": "debug",
-      "output": {
-        "outputOnFailure": true
-      },
-      "execution": {
-        "noTestsAction": "error"
-      }
-    },
-    {
-      "name": "dev",
-      "configurePreset": "dev",
       "output": {
         "outputOnFailure": true
       },

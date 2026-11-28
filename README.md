@@ -15,50 +15,26 @@ Blackbird is built for operators who want full control over the machine, program
 
 ## Install
 
-One command from a fresh shell. Pick the row that matches your machine.
-
-| You have | Run | You get |
-| --- | --- | --- |
-| macOS arm64 or Linux x86_64 | `curl -fsSL https://raw.githubusercontent.com/antimeme-ai/blackbird/master/scripts/install-release.sh \| sh` | The SHA-256-verified prebuilt release at `~/.local/bin/blackbird` |
-| Nix | `nix profile install github:antimeme-ai/blackbird` | A source build on `PATH` (Apple Silicon macOS, arm64 or x86_64 Linux) |
-| Nix, just trying it | `nix run github:antimeme-ai/blackbird` | A source build, run once, nothing installed (`#blackbird-bin` for the prebuilt) |
-
-Then:
-
 ```sh
-blackbird auth providers   # which providers have credentials
-blackbird                  # start a session
+nix run github:antimeme-ai/blackbird            # try it
+nix profile install github:antimeme-ai/blackbird # install on PATH
 ```
 
-### From a checkout
+The locked flake builds from source on Apple Silicon macOS and arm64/x86_64 Linux,
+with iroh/MLS included. From a checkout:
 
 ```sh
 git clone https://github.com/antimeme-ai/blackbird && cd blackbird
+nix build                     # ./result/bin/blackbird
+nix develop                   # compiler, libraries and development tools
 ```
 
-| Toolchain | Build and install | Develop |
-| --- | --- | --- |
-| Nix | `nix build` → `./result/bin/blackbird` | `nix develop`, or `direnv allow` once |
-| mise | `mise trust && mise install && mise run deps && mise run install` | `mise run build` · `mise run test` · `mise run run` |
-| Homebrew / apt | `scripts/bootstrap && scripts/install-blackbird` | `cmake --preset dev && cmake --build --preset dev` |
-
-A source build needs LLVM Clang 23.1.x with libc++, Lua 5.5.1, OpenSSL ≥ 3.2 (Argon2), CMake ≥ 4.3,
-Ninja and Python 3; Cargo adds the iroh P2P transport and MLS encryption
-(included by default with Nix and mise).
-`scripts/bootstrap --check` reports what is missing and changes nothing;
-`scripts/bootstrap` installs it with Homebrew on macOS, or apt (with apt.llvm.org and a
-checksum-verified Lua, CMake and private static OpenSSL builds where needed) on
-Debian and Ubuntu. Nix needs none of this.
-
-Nix, direnv and mise are all opt-in. With nix-direnv installed, `.envrc` does nothing until you `direnv allow`;
-it then loads the Nix dev shell if Nix is installed, otherwise mise's tools.
-
-`scripts/install-blackbird` builds the `release` preset, smoke-checks it offline and
-atomically activates a new generation under `~/.local/lib/blackbird/` (`--prefix DIR`
-to put it elsewhere). `--update`, `--list`, `--rollback [GEN]` and `--prune [--keep N]`
-manage generations; see [`docs/INSTALLING.md`](docs/INSTALLING.md). Contributors:
-`scripts/rigor` is the exact-version qualification gate behind the pre-commit hook;
-see [`tooling/README.md`](tooling/README.md).
+With Nix installed, `mise trust` enables `mise run build`, `test`, `install`, `run`
+and `dev`: thin aliases to the same Nix commands, not another toolchain.
+`test` runs the offline package smoke checks, not the full native suite.
+Optional direnv integration requires nix-direnv and `direnv allow`.
+Native installation remains available through [`scripts/install-blackbird`](docs/INSTALLING.md);
+the exact-version source qualification gate remains [`scripts/rigor`](tooling/README.md).
 
 ---
 
@@ -138,7 +114,7 @@ blackbird --session ~/.local/state/blackbird/session-XXXXXX
 ```
 
 Run inside a persistent [`phux`](docs/PHUX.md) pane with `./scripts/blackbird-phux blackbird`.
-From a checkout, run a dev build with `BLACKBIRD_EXECUTABLE="$PWD/build/dev/blackbird" ./scripts/blackbird`.
+For a native checkout build, use `BLACKBIRD_EXECUTABLE="$PWD/build/release/blackbird" ./scripts/blackbird`.
 
 Essential TUI keys: `Enter` submits (or queues during a turn), `Shift-Enter` / `Alt-Enter` / `Ctrl-J` inserts a newline, `Ctrl-C` stops the active turn while preserving your draft, `Ctrl-Q` exits with recoverable drafts, `Ctrl-\` opens `/views`, `Ctrl-O` toggles `/jobs`, and `Ctrl-X` toggles `/center`.
 

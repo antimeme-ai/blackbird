@@ -1,68 +1,9 @@
 # Install and update Blackbird
 
-## Nix
-
-With flakes enabled, no host compiler or Homebrew packages are needed:
-
-```sh
-nix run github:antimeme-ai/blackbird -- --help
-nix profile install github:antimeme-ai/blackbird
-```
-
-The default package builds the current source with a locked nixpkgs toolchain,
-including iroh and MLS. Supported systems are Apple Silicon macOS and arm64/x86_64
-Linux. On Apple Silicon macOS and x86_64 Linux, `#blackbird-bin` instead installs
-the checksum-pinned v0.9.1 release. `nix profile install` retains the runtime
-dependency closure against garbage collection.
-
-The source package pins curl, OpenSSL, SSH, Git and SQLite executable paths into
-the Nix closure, so provider/auth and repository operations do not require
-`/usr/bin` on NixOS. The optional prebuilt package retains upstream's `/usr/bin`
-runtime paths and requires an FHS host; use the default source package on NixOS.
-Likewise, builds made directly with CMake retain upstream's runtime paths.
-
-From a checkout:
-
-```sh
-nix build                         # ./result/bin/blackbird
-nix develop                       # compiler, libraries, build tools and editors
-cmake --preset dev
-cmake --build --preset dev
-ctest --preset dev
-```
-
-`nix flake check` builds the source package and runs offline version, help,
-provider-catalog and Lua/PTY smoke checks. It also checks the prebuilt package
-where available. It is not the full native test suite.
-`nix flake update` deliberately refreshes nixpkgs; commit the resulting lockfile
-only after checking the new toolchain. Optional direnv integration requires
-[nix-direnv](https://github.com/nix-community/nix-direnv) for `use flake`, then
-`direnv allow`. Personal overrides belong in ignored `.envrc.local`.
-
-## mise
-
-After reviewing the checkout's configuration:
-
-```sh
-mise trust
-mise install
-mise run deps                      # Homebrew / apt native prerequisites; may use sudo
-mise run doctor                    # read-only prerequisite check
-mise run install
-```
-
-Build tools have exact versions in `mise.toml`. Native libraries and LLVM come
-from `scripts/bootstrap`, not mise. To avoid changing system packages, use
-`nix develop` instead. `mise run build`, `mise run test`, `mise run release` and
-`mise run run` use portable CMake presets, leaving the exact-version `scripts/rigor`
-qualification profiles unchanged.
-
-On Debian/Ubuntu, the bootstrap supplies a checksum-verified CMake when the distro
-version cannot discover Lua 5.5. If the OpenSSL headers lack Argon2 support, it
-builds a pinned static OpenSSL under `/opt/blackbird/openssl-3.5.9`, which CMake
-discovers automatically. It does not replace the distro's shared OpenSSL.
-
-## Native source installation
+For Nix/mise entry points, see the [README](../README.md#install).
+`nix profile install .` retains the runtime closure against garbage collection;
+`nix flake update` deliberately refreshes the pinned toolchain.
+The following instructions describe the separate native generation installer.
 
 From this configured checkout:
 
@@ -77,13 +18,9 @@ This host already includes `~/.local/bin` on `PATH`. Another host can select a
 prefix with `--prefix DIRECTORY` and add its `bin` directory to `PATH`. The script
 prints the installed command location; it never edits shell configuration.
 `CMAKE=/absolute/path/to/cmake` selects the CMake executable. The repository's
-portable `release` preset builds with Ninja and auto-discovers LLVM Clang 23 on
-macOS (Homebrew `llvm`) and Linux (`clang++-23` or `clang++`, with libc++) unless
-`CXX` is set explicitly. The installer itself does not install a compiler or
-libraries: `scripts/bootstrap --check` reports what is missing, `scripts/bootstrap`
-installs it (Homebrew or apt), and `nix build` / `nix develop` provide everything
-without touching the host. The exact qualified patch releases remain pinned by
-`scripts/rigor` ([tooling/README.md](../tooling/README.md)).
+portable `release` preset builds with Ninja and auto-discovers LLVM Clang on
+macOS and Linux unless `CXX` is set explicitly. The selected host must still meet
+the explicit compiler-profile, Lua and library requirements in `CMakeLists.txt`.
 
 To build and activate the current local source again:
 

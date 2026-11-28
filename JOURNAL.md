@@ -14334,13 +14334,6 @@ Blackbird must not present itself as another product.
   - `neon-cloud-server` (`mp-site-v2`, `@dentist-2` CLEAN): `PartyDO` `mp2` ordered opaque-envelope WSS log + persistent rooms + 4-char codes, `/v1/rooms/{invite,enter,leave}`, `/v1/friends/live`, `AccountDO` `custody_mode=0` cloud accounts + `/v1/auth/session/{start,poll}` + `/v1/devices/me/renew`, and `/@:handle` + `/p/:code` live browser party client (`clank.party` + `multiplayer.rsvp` short-link support).
   - `neon-outpost-v2` (`mp-outpost-v2`): killed 60-digit safety-number send gate by default (opt-in `--strict-pins`), wired `mp2` WSS primary transport, added `login` + 1-verb CLI + 4 new MCP party lifecycle tools (`party_invite`, `party_join`, `party_leave`, `friend_add`).
 
-## 2026-11-25 — Zero-friction build and install (fork branch `dx/zero-friction-build`)
-
-- **Problem observed on a fresh macOS host:** a source build could not start without reading docs. CMake required exactly Clang 23.1.2 while Homebrew ships 23.1.6; the `debug` preset and `scripts/rigor` are pinned to one operator's paths; the README's prerequisites were below a long feature list; `flake.nix` wrapped only the stale v0.3.0 tarball, had no lockfile, and its install one-liner (`releases/latest/download/install-release.sh`) returns 404 because v0.8.0 was published without that asset. Both installers chose `mv -fh`/`-fT` by OS, so macOS with Homebrew coreutils on `PATH` failed at activation.
-- **Changes:** `flake.nix` now builds from source (LLVM 23 libc++ stdenv, Lua 5.5.1, OpenSSL 3, vendored Cargo deps for iroh) with the installer's offline smoke as its install check; `packages.blackbird-bin` wraps the published v0.8.1 tarball; `devShells.default` carries the full toolchain; `flake.lock` pins nixpkgs. Optional `.envrc` (Nix, else mise) and `mise.toml` (cmake/ninja/python/rust plus `doctor`/`deps`/`build`/`test`/`install`/`run` tasks). `scripts/bootstrap [--check]` reports or installs host prerequisites via Homebrew or apt. CMake accepts any LLVM Clang 23.x (exact patch stays pinned by `scripts/rigor`), finds `clang++-23` on Linux, and `BLACKBIRD_STATIC_OPENSSL=auto` falls back to shared libraries when static archives are absent. New portable `dev` preset. Installers pick the `mv` flag by flavour. README leads with a one-command install table. `.github/workflows/nix.yml` runs `nix flake check` on macOS and Linux.
-- **Verified (macOS 27 arm64, no Homebrew LLVM/Lua):** `nix build` (pure closure, smoke passes); `nix develop -c scripts/install-blackbird --prefix SCRATCH`; `dev` preset full build (625 targets, `-Werror`) on Nix clang 23.1.3; `.envrc` Nix and mise branches; `scripts/install-release.sh` into scratch prefixes with GNU and BSD `mv`, including re-install; `scripts/check-release-packaging`; the new CMake compiler error on AppleClang. `ctest --preset dev` in the Nix shell: 334/351. `foundation_api` (Nix `-L` flags under `-Werror`) and `os_sandbox` (Seatbelt blocks Nix coreutils' store reads) are shell artifacts; 13 Unicode/TUI rendering tests and `profile_reader_lua_model` fail too, unchanged under `LC_ALL=en_US.UTF-8`. Not isolated between this host's macOS 27 `wcwidth` tables and Nix's libc++ 23.1.3 runtime (Homebrew clang links Apple's). `scripts/rigor` cannot run on this host (pinned to absent tool paths).
-- **For the operator to decide:** relaxing the exact CMake patch gate to the LLVM 23 series; attaching `install-release.sh` to v0.8.0 so the documented `releases/latest` URL resolves.
-
 ## 2026-11-27 — Release `v0.9.0`: MLS (RFC 9420) End-to-End Encryption, Unified Rust Staticlib, and `BrakesGate` Hardening
 
 - **Wave 2 Security & Party UX Hardening (`include/blackbird/{brakes_policy,command_post_tools,mp_client,party_chat}.hpp`, `src/{brakes_policy,command_post_cli,command_post_tools,command_post_tui,main,mp_client,terminal}.cpp`, `tests/{brakes_policy,command_post_tools,terminal}_test.cpp`):**
@@ -14362,44 +14355,15 @@ Blackbird must not present itself as another product.
   - Added IRC joinlines/partlines (`-->` / `<--`), per-session `/nick <name>` (sanitized 1..32 chars, always paired with verified `@handle`), `/me <action>`, `/topic [text]`, `/names`, and crisp `[HH:MM]` timestamps.
   - In `e2ee_mode = 1` rooms, `/nick`, `/me`, and `/topic` travel exclusively inside encrypted `e2ee_app` JSON payloads (`{"mp_irc":1,"t":"nick"|"me"|"topic",...}`) so the server never sees clear metadata.
 
-## 2026-11-28 — Finish Nix/mise delivery for upstream
+## 2026-11-28 — Nix/mise packaging
 
-- The operator explicitly requested a fork and an upstream PR. Reused the owned
-  `phall1/blackbird-1` fork and its existing `dx/zero-friction-build` branch; merged
-  current upstream without rewriting published history. Kept upstream's narrower
-  Clang 23.1.x qualification range rather than the branch's earlier 23.x change.
-- Concrete scope: make source and prebuilt Nix installs work on the current MLS
-  tree, make the development shell and mise tasks usable from a fresh checkout,
-  retain optional plain CMake workflows, and document reproducible entry points.
-  Direct checks are native Nix builds/install smoke, all-system flake evaluation,
-  mise setup/doctor/configure, installer regression checks and configuration syntax.
-  One independent review and its targeted fixes bound the completion pass.
-- Updated canonical GitHub references to `antimeme-ai`, pinned the prebuilt v0.9.1
-  release with GitHub asset SHA-256 digests, isolated its install checks from real
-  credentials, included it in flake checks, and pinned mise build tool versions.
-  Added Nix/mise installation, development, GC-root and update documentation.
-- The tracked commit hook cannot start on this host: `scripts/rigor doctor` fails
-  because `/opt/homebrew/Cellar/llvm/23.1.2/bin/clang++` is absent. The operator
-  explicitly approved a per-command hook override for this packaging-only PR,
-  using actual Nix and relevant tooling checks instead. The tracked hook and
-  exact-version qualification profiles remain unchanged.
-- The independent review found five concrete delivery defects; fixes and limits
-  are recorded in `papers/2026-11-28-nix-mise-review.md`. Source Nix packages pin
-  runtime executable paths; prebuilt/direct CMake FHS limitations remain explicit.
-  Native bootstrap now detects insufficient CMake/OpenSSL and missing libc++
-  independently, with checksum-pinned replacements rather than distro guesses.
-- Direct checks passed: five offline bootstrap fixtures, release packaging and
-  verified-installer regressions, ShellCheck for all touched shell files, Nix
-  formatting, all-system flake evaluation, JSON/TOML parsing and local doc links.
-  `mise install`, Nix-shell `mise run doctor` (including real C++23 compile/link)
-  and the portable `dev` CMake configure pass. Native apt provisioning was not run
-  on macOS. Upstream-only whitespace in `LAN_Party.md` and `crates/mp-mls/Cargo.toml`
-  was left untouched; the task diff against upstream has no whitespace errors.
-- Native Apple Silicon macOS source and prebuilt Nix builds pass. The source
-  build completes all 196 build steps with iroh/MLS enabled, then passes version,
-  help, isolated provider catalog and offline Lua/PTY-helper installation checks.
-  Its closure directly retains curl, OpenSSL, SSH, Git and SQLite executables.
-  The prebuilt v0.9.1 passes its isolated version/help/provider checks. Build logs
-  are retained under ignored `context/nix-delivery-build*.log`. The source build
-  took 6m42s; dependencies were fetched in parallel after the initial serial
-  download path proved wasteful. No scratch worktree was created.
+Nix owns the pinned compiler, libraries, source build and offline install smoke;
+mise delegates to Nix. Operator correction removes the duplicate bootstrap,
+new Python tests, binary-release wrapper and extra presets. Existing upstream
+build dependencies are unchanged. Native installer changes are out of scope.
+Verify with `nix flake check`, all-system evaluation and mise task execution.
+The operator approved a packaging-only hook override: its pinned Homebrew LLVM
+path is absent here. No full `scripts/rigor` pass is claimed.
+Independent review found one stale preset path in the README; corrected.
+Rebuilt through mise: native source build and offline Lua/PTY install smoke pass.
+All-system evaluation, dev-shell configure, argument forwarding and formatting pass.
