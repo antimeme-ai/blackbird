@@ -153,8 +153,11 @@ public:
                        std::optional<BlockKind> declared = std::nullopt);
 
   // Close any open exchange blocks by appending synthetic function_call_output items
-  // for unanswered call_ids. Returns the number of synthetic outputs appended.
-  std::size_t close_open_exchanges(bool interrupted);
+  // for unanswered call_ids. When terminal is provided (and the close is not an
+  // operator interruption), the synthetic outputs name the turn's terminal error so
+  // the model can see why its calls went unanswered. Returns the number of synthetic
+  // outputs appended.
+  std::size_t close_open_exchanges(bool interrupted, const Error *terminal = nullptr);
 
   // Drop, summarize, restore, pin, or unpin blocks by simple integer IDs / range.
   Value compact(const CompactRequest &request);

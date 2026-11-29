@@ -1340,6 +1340,29 @@ void dispatch_allocation() {
           "no effect or acquired report after actual dispatch throw");
   terminal_branch(records, owner, RawOperationBranch::allocation);
 }
+void exhausted_control_degrades() {
+  // A failed raw claim must degrade capture, never fail the measured work: the
+  // operation trace closes its own admission and the section still runs. The
+  // control partition here (3072) holds small custody grants but is below the
+  // whole-operation trace's fixed admission (3290, statically asserted).
+  Fixture fixture{{65536, 4 * 1024 * 1024}};
+  const auto records = fixture.capture(
+      [&] {
+        require(raw_claim_control(1).has_value(),
+                "control transport itself still admits small claims");
+        RawOperationTrace trace{*fixture.root};
+        require(!trace.enabled(),
+                "exhausted control degrades the operation trace admission");
+        trace.start({}, identity<DefinitionGenerationId>(7), 0, false, false);
+        trace.name("native.fixture");
+        trace.run([] { /* the measured section still runs */ });
+      },
+      {{64 * 1024 * 1024, 3072, 4096}, 4096});
+  require(std::none_of(records.begin(), records.end(),
+                       [](const auto &record) { return record.site == 2400; }),
+          "degraded operation trace emits no whole-operation request");
+}
+
 void producer_death() {
   Fixture fixture{{65536, 4 * 1024 * 1024}};
   Pipe ready, published, release, begin;
@@ -1599,6 +1622,8 @@ int main(int argc, char **argv) {
     producer_death();
     std::cerr << "dispatch allocation\n";
     dispatch_allocation();
+    std::cerr << "exhausted control degrades\n";
+    exhausted_control_degrades();
     raw_inactive();
     return 0;
   } catch (const Error &error) {

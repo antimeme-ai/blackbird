@@ -2243,6 +2243,9 @@ void CodingEngine::turn(TurnInput input) {
   } running{*this};
 
   auto &root = log_.root();
+  // A failed previous turn explains this turn's dangling unanswered calls; capture it
+  // before the reset so the stop linkage can name the actual terminal error.
+  const std::optional<Error> previous_turn_failure{failed_turn_};
   try {
     const auto rollback = [&](const Error *error) {
       pending_compactions_.clear();
@@ -2253,7 +2256,8 @@ void CodingEngine::turn(TurnInput input) {
            error->code == ErrorCode::capacity) &&
           root.state() == JournalWriterState::live) {
         RetainedState::MaintenanceScope maintenance{root};
-        (void)context_.close_open_exchanges(error->code == ErrorCode::interrupted);
+        (void)context_.close_open_exchanges(error->code == ErrorCode::interrupted,
+                                            error);
       }
     };
     try {
@@ -2282,7 +2286,8 @@ void CodingEngine::turn(TurnInput input) {
 
       // Close any dangling unanswered tool calls left over from an earlier crash/abort.
       if (context_.has_open_exchanges())
-        (void)context_.close_open_exchanges(false);
+        (void)context_.close_open_exchanges(
+            false, previous_turn_failure ? &*previous_turn_failure : nullptr);
 
       // Retain governing program source only when it changes (avoids repeating the
       // exact same turn.lua into the audit journal on every single turn).

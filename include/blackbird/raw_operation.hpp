@@ -37,6 +37,9 @@ public:
   bool enabled() const noexcept { return owner_.has_value(); }
   RawEventRef reference() const noexcept { return request_; }
   RawControlClaim *retained_bank() noexcept { return regions_ ? &*regions_ : nullptr; }
+  // A raw-transport failure degrades capture: the trace closes admission and the
+  // operation continues untraced. Measurement never fails the measured work.
+  void degrade(const Error &error) noexcept;
   void stage(std::uint8_t value) noexcept { stage_ = value; }
   void disposition(AttemptDisposition value) noexcept { disposition_ = value; }
   void start(std::optional<RawEventRef> parent, DefinitionGenerationId generation,

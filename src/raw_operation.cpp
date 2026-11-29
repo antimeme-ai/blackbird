@@ -123,11 +123,22 @@ RawOperationTrace::RawOperationTrace(const RetainedState &root) {
   const ErrnoGuard guard;
   if (!raw_enabled())
     return;
-  const auto regions =
-      take(raw_operation_append_credit(root.journal_limits(), root.journal_capacity()));
-  auto bank = take(raw_claim_control(add(fixed_credit, regions)));
-  owner_.emplace(take(bank.split(fixed_credit)));
-  regions_.emplace(std::move(bank));
+  try {
+    const auto regions = take(
+        raw_operation_append_credit(root.journal_limits(), root.journal_capacity()));
+    auto bank = take(raw_claim_control(add(fixed_credit, regions)));
+    owner_.emplace(take(bank.split(fixed_credit)));
+    regions_.emplace(std::move(bank));
+  } catch (const Error &error) {
+    degrade(error);
+  }
+}
+void RawOperationTrace::degrade(const Error &error) noexcept {
+  const ErrnoGuard guard;
+  (void)error;
+  // Local degrade only: this operation runs untraced while later operations retry
+  // their own admission. The transport's own failures fence through raw_emit.
+  owner_.reset();
 }
 RawOperationTrace::~RawOperationTrace() { finish(RawOperationBranch::unfinished); }
 void RawOperationTrace::start(std::optional<RawEventRef> parent,
@@ -153,8 +164,13 @@ void RawOperationTrace::start(std::optional<RawEventRef> parent,
   std::copy(clocks.begin(), clocks.end(),
             fields.begin() + static_cast<std::ptrdiff_t>(n));
   n += clocks.size();
-  request_ = {raw_lane_epoch(), take(raw_emit(2400, std::span{fields}.first(n),
-                                              RawPartition::control, &*owner_))};
+  const auto emitted =
+      raw_emit(2400, std::span{fields}.first(n), RawPartition::control, &*owner_);
+  if (!emitted.has_value()) {
+    degrade(emitted.error());
+    return;
+  }
+  request_ = {raw_lane_epoch(), emitted.value()};
 }
 void RawOperationTrace::event(std::uint32_t site, std::span<const ByteView> fields) {
   const ErrnoGuard guard;
@@ -166,8 +182,10 @@ void RawOperationTrace::event(std::uint32_t site, std::span<const ByteView> fiel
   body[0] = request_.lane;
   body[1] = raw_native_field(request_.ordinal);
   std::copy(fields.begin(), fields.end(), body.begin() + 2);
-  (void)take(raw_emit(site, std::span{body}.first(fields.size() + 2),
-                      RawPartition::control, &*owner_));
+  const auto emitted = raw_emit(site, std::span{body}.first(fields.size() + 2),
+                                RawPartition::control, &*owner_);
+  if (!emitted.has_value())
+    degrade(emitted.error());
 }
 void RawOperationTrace::name(std::string_view value) {
   const ErrnoGuard guard;
@@ -175,11 +193,18 @@ void RawOperationTrace::name(std::string_view value) {
     return;
   if (value.size() > UINT32_MAX - 48)
     throw Error{ErrorCode::overflow};
-  auto credit = take(raw_claim_data(48 + value.size()));
+  auto credit = raw_claim_data(48 + value.size());
+  if (!credit.has_value()) {
+    degrade(credit.error());
+    return;
+  }
+  auto held = std::move(credit).value();
   const auto length = value.size();
   const std::array fields{ByteView{request_.lane}, raw_native_field(request_.ordinal),
                           raw_native_field(length), detail::raw_string_field(value)};
-  (void)take(raw_emit(2401, fields, RawPartition::data, &credit));
+  const auto emitted = raw_emit(2401, fields, RawPartition::data, &held);
+  if (!emitted.has_value())
+    degrade(emitted.error());
 }
 void RawOperationTrace::identity(std::uint8_t kind, const IdentityBytes &value) {
   const std::array fields{raw_native_field(kind), ByteView{value}};
@@ -203,8 +228,13 @@ RawOperationTrace::original(RawOperationOriginal role, ByteView bytes,
                           raw_native_field(kind), raw_native_field(length), bytes};
   const auto partition = data ? RawPartition::data : RawPartition::control;
   const auto ordinal =
-      take(raw_emit(provider ? 1322 : 2402, fields, partition, data ? data : &*owner_));
-  return ProviderOriginalReference{{raw_lane_epoch(), ordinal}, partition, 49, length};
+      raw_emit(provider ? 1322 : 2402, fields, partition, data ? data : &*owner_);
+  if (!ordinal.has_value()) {
+    degrade(ordinal.error());
+    return {};
+  }
+  return ProviderOriginalReference{
+      {raw_lane_epoch(), ordinal.value()}, partition, 49, length};
 }
 void RawOperationTrace::source(
     RawOperationOriginal role,

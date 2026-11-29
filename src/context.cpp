@@ -978,7 +978,8 @@ std::uint64_t ContextStore::append(Value::Array items, std::string_view label,
   return id;
 }
 
-std::size_t ContextStore::close_open_exchanges(bool interrupted) {
+std::size_t ContextStore::close_open_exchanges(bool interrupted,
+                                               const Error *terminal) {
   std::size_t closed = 0;
   for (auto &b : blocks_) {
     if (!b.open)
@@ -988,6 +989,14 @@ std::size_t ContextStore::close_open_exchanges(bool interrupted) {
       b.open = false;
       continue;
     }
+    std::string stopped_message;
+    if (!interrupted)
+      stopped_message = "Turn stopped before tool call completed; outcome unknown.";
+    if (!interrupted && terminal)
+      stopped_message += " The turn failed with " +
+                         std::string{error_name(terminal->code)} + " (detail " +
+                         std::to_string(terminal->detail) +
+                         "); the calls below never ran.";
     Value::Array synthetic;
     synthetic.reserve(missing.size());
     for (const auto &cid : missing) {
@@ -999,8 +1008,7 @@ std::size_t ContextStore::close_open_exchanges(bool interrupted) {
                 {{"error", Value{interrupted ? "turn_interrupted" : "turn_stopped"}},
                  {"message",
                   Value{interrupted ? "Turn interrupted before tool call completed."
-                                    : "Turn stopped before tool call completed; "
-                                      "outcome unknown."}}})}}));
+                                    : stopped_message}}})}}));
     }
     RetainedState::MaintenanceScope maintenance{log_.root()};
     write_format_level();

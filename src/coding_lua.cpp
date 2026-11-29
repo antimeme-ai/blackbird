@@ -238,36 +238,68 @@ struct CodingEngine::Runtime::Impl {
     void begin(const std::optional<SourceReference> &source, std::size_t length) {
       if (!owner.enabled)
         return;
-      setup.emplace(unwrap(raw_claim_control(175)));
-      const bool available = source.has_value();
-      if (available) {
-        const std::array fields{ByteView{owner.generation},
-                                ByteView{source->journal.bytes()},
-                                raw_native(source->sequence), raw_native(length)};
-        (void)raw_authored_publish(1505, fields);
-        const std::array request{ByteView{owner.generation}, raw_native(available),
-                                 ByteView{source->journal.bytes()},
-                                 raw_native(source->sequence)};
-        owner.vm = raw_authored_publish(1500, request);
-      } else {
-        const std::array request{ByteView{owner.generation}, raw_native(available)};
-        owner.vm = raw_authored_publish(1500, request);
+      auto setup_claim = raw_claim_control(175);
+      if (!setup_claim.has_value()) {
+        owner.admission_failure = setup_claim.error();
+        owner.enabled = false;
+        return;
+      }
+      setup.emplace(std::move(setup_claim).value());
+      try {
+        const bool available = source.has_value();
+        if (available) {
+          const std::array fields{ByteView{owner.generation},
+                                  ByteView{source->journal.bytes()},
+                                  raw_native(source->sequence), raw_native(length)};
+          (void)raw_authored_publish(1505, fields);
+          const std::array request{ByteView{owner.generation}, raw_native(available),
+                                   ByteView{source->journal.bytes()},
+                                   raw_native(source->sequence)};
+          owner.vm = raw_authored_publish(1500, request);
+        } else {
+          const std::array request{ByteView{owner.generation}, raw_native(available)};
+          owner.vm = raw_authored_publish(1500, request);
+        }
+      } catch (const Error &error) {
+        owner.admission_failure = error;
+        owner.enabled = false;
       }
     }
     void allocated(bool created) {
       const std::uint8_t outcome = created ? 1 : 0;
       const std::array fields{ByteView{owner.vm.lane}, raw_native(owner.vm.ordinal),
                               raw_native(outcome)};
-      (void)raw_authored_publish(1501, fields, setup ? &*setup : nullptr);
+      if (!owner.enabled)
+        return;
+      try {
+        (void)raw_authored_publish(1501, fields, setup ? &*setup : nullptr);
+      } catch (const Error &why) {
+        owner.admission_failure = why;
+        owner.enabled = false;
+      }
     }
     void installing() {
+      if (!owner.enabled)
+        return;
       const std::array fields{ByteView{owner.vm.lane}, raw_native(owner.vm.ordinal)};
-      installation = raw_authored_publish(1502, fields, setup ? &*setup : nullptr);
+      try {
+        installation = raw_authored_publish(1502, fields, setup ? &*setup : nullptr);
+      } catch (const Error &why) {
+        owner.admission_failure = why;
+        owner.enabled = false;
+      }
     }
     void installed(int lua_status) {
+      if (!owner.enabled || installation.ordinal == 0)
+        return;
       const std::array fields{ByteView{installation.lane},
                               raw_native(installation.ordinal), raw_native(lua_status)};
-      (void)raw_authored_publish(1503, fields, setup ? &*setup : nullptr);
+      try {
+        (void)raw_authored_publish(1503, fields, setup ? &*setup : nullptr);
+      } catch (const Error &why) {
+        owner.admission_failure = why;
+        owner.enabled = false;
+      }
     }
     void finish(std::uint8_t branch, std::optional<Error> caught_error = {}) noexcept {
       if (!setup.has_value() || owner.vm.ordinal == 0) {
@@ -308,21 +340,33 @@ struct CodingEngine::Runtime::Impl {
     const std::array requested{ByteView{trace.owner.vm.lane},
                                raw_native(trace.owner.vm.ordinal), raw_native(kind),
                                raw_native(length), raw_text(source)};
-    const auto request = raw_authored_publish(1506, requested);
+    std::optional<RawAuthoredReference> request;
+    try {
+      request = raw_authored_publish(1506, requested);
+    } catch (const Error &why) {
+      trace.owner.admission_failure = why;
+      trace.owner.enabled = false;
+      return {luaL_loadbufferx(L, source.data(), source.size(), name, "t"), {}};
+    }
     const int lua_status = luaL_loadbufferx(L, source.data(), length, name, "t");
     const bool available = lua_status == LUA_OK;
-    if (available) {
-      const void *function = lua_topointer(L, -1);
-      const std::array fields{ByteView{request.lane}, raw_native(request.ordinal),
-                              raw_native(lua_status), raw_native(available),
-                              raw_native(function)};
-      (void)raw_authored_publish(1507, fields, credit);
-    } else {
-      const std::array fields{ByteView{request.lane}, raw_native(request.ordinal),
-                              raw_native(lua_status), raw_native(available)};
-      (void)raw_authored_publish(1507, fields, credit);
+    try {
+      if (available) {
+        const void *function = lua_topointer(L, -1);
+        const std::array fields{ByteView{request->lane}, raw_native(request->ordinal),
+                                raw_native(lua_status), raw_native(available),
+                                raw_native(function)};
+        (void)raw_authored_publish(1507, fields, credit);
+      } else {
+        const std::array fields{ByteView{request->lane}, raw_native(request->ordinal),
+                                raw_native(lua_status), raw_native(available)};
+        (void)raw_authored_publish(1507, fields, credit);
+      }
+    } catch (const Error &why) {
+      trace.owner.admission_failure = why;
+      trace.owner.enabled = false;
     }
-    return {lua_status, request};
+    return {lua_status, *request};
   }
   void acquisition_failed(Error why) noexcept {
     if (why.code == ErrorCode::interrupted || why.code == ErrorCode::audit_unavailable)
@@ -331,12 +375,18 @@ struct CodingEngine::Runtime::Impl {
   std::optional<RawControlToken> claim(std::uint64_t bytes) {
     if (!trace.owner.enabled)
       return {};
-    if (trace.owner.admission_failure.has_value())
-      throw *trace.owner.admission_failure;
+    // A failed raw claim closes this owner's authored admission (raw_authored.hpp):
+    // capture degrades and the authored/workflow work continues untraced, never
+    // failing the measured program for a measurement problem.
+    if (trace.owner.admission_failure.has_value()) {
+      trace.owner.enabled = false;
+      return {};
+    }
     auto result = raw_claim_control(bytes);
     if (!result.has_value()) {
       trace.owner.admission_failure = result.error();
-      throw result.error();
+      trace.owner.enabled = false;
+      return {};
     }
     return std::move(result).value();
   }
@@ -354,13 +404,25 @@ struct CodingEngine::Runtime::Impl {
       const std::array fields{
           ByteView{trace.owner.vm.lane}, raw_native(trace.owner.vm.ordinal),
           ByteView{loaded.reference.lane}, raw_native(loaded.reference.ordinal)};
-      const auto request =
-          raw_authored_publish(1508, fields, credit ? &*credit : nullptr);
+      std::optional<RawAuthoredReference> request;
+      try {
+        request = raw_authored_publish(1508, fields, credit ? &*credit : nullptr);
+      } catch (const Error &why) {
+        trace.owner.admission_failure = why;
+        trace.owner.enabled = false;
+        failure.reset();
+        return lua_pcall(L, 0, results, 0);
+      }
       failure.reset();
       const int lua_status = lua_pcall(L, 0, results, 0);
-      const std::array returned{ByteView{request.lane}, raw_native(request.ordinal),
-                                raw_native(lua_status)};
-      (void)raw_authored_publish(1509, returned, credit ? &*credit : nullptr);
+      try {
+        const std::array returned{ByteView{request->lane}, raw_native(request->ordinal),
+                                  raw_native(lua_status)};
+        (void)raw_authored_publish(1509, returned, credit ? &*credit : nullptr);
+      } catch (const Error &why) {
+        trace.owner.admission_failure = why;
+        trace.owner.enabled = false;
+      }
       return lua_status;
     } catch (const Error &why) {
       acquisition_failed(why);
@@ -381,7 +443,11 @@ struct CodingEngine::Runtime::Impl {
   inline static char authored_error_tag;
   static int authored_error_text(lua_State *L) {
     const auto *why = static_cast<const Error *>(lua_touserdata(L, 1));
-    lua_pushstring(L, error_name(why->code));
+    if (why->detail == 0)
+      lua_pushstring(L, error_name(why->code));
+    else
+      lua_pushfstring(L, "%s (detail %lld)", error_name(why->code),
+                      static_cast<long long>(why->detail));
     return 1;
   }
   static int authored_raise(lua_State *L, Error why) {
@@ -1869,8 +1935,13 @@ struct CodingEngine::Runtime::Impl {
           throw Error{ErrorCode::allocation};
         const char *message =
             lua_type(state, -1) == LUA_TSTRING ? lua_tostring(state, -1) : nullptr;
-        error = native_error.has_value() ? error_name(native_error->code)
-                                         : (message == nullptr ? "Lua error" : message);
+        if (native_error.has_value()) {
+          error = error_name(native_error->code);
+          if (native_error->detail != 0)
+            error += " (detail " + std::to_string(native_error->detail) + ")";
+        } else {
+          error = message == nullptr ? "Lua error" : message;
+        }
         const auto lost = error.size() > 512 ? error.size() - 512 : 0;
         error.resize(std::min<std::size_t>(error.size(), 512));
         RetainedState::MaintenanceScope maintenance{engine.log_.root()};

@@ -1446,12 +1446,16 @@ void workflow_process_capacity_test(const std::string &path) {
     capacity = true;
   }
   bool linked = false, partial = false, unknown = false;
+  std::string stopped_reason;
   for (const auto &item : context.items())
     if (const auto *type = item.find("type");
         type && *type == Value{"function_call_output"})
-      linked = string_field(item, "call_id") == "capacity-exec" &&
-               field(item, "output").find("error") &&
-               string_field(field(item, "output"), "error") == "turn_stopped";
+      if (string_field(item, "call_id") == "capacity-exec" &&
+          field(item, "output").find("error") &&
+          string_field(field(item, "output"), "error") == "turn_stopped") {
+        linked = true;
+        stopped_reason = string_field(field(item, "output"), "message");
+      }
   for (const auto &fact : root->committed_facts()) {
     if (const auto *o = std::get_if<AttemptObservationEvent>(&fact.event.body);
         o && o->phase == AttemptPhase::terminal &&
@@ -1471,6 +1475,10 @@ void workflow_process_capacity_test(const std::string &path) {
   }
   if (!capacity || !linked || !partial || !unknown || read_file(marker) != "X" ||
       root->state() != JournalWriterState::live || std::filesystem::exists(finished))
+    throw Error{ErrorCode::corrupt};
+  // The stop linkage names the turn's terminal error so the model can see why its
+  // calls went unanswered instead of a bare "outcome unknown".
+  if (stopped_reason.find("capacity") == std::string::npos)
     throw Error{ErrorCode::corrupt};
 }
 
